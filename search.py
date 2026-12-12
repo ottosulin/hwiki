@@ -112,16 +112,24 @@ class Fts5Backend:
     # -- connection --------------------------------------------------------
 
     def _connect(self) -> sqlite3.Connection:
-        if self._conn is not None:
-            return self._conn
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        self._conn = conn
-        self._migrate(conn)
-        return conn
+        # One shared connection is used from several threads (turn prefetch,
+        # index sync, cron cleanup).  sqlite3 objects are not safe for
+        # concurrent use even with check_same_thread=False: two threads inside
+        # the same connection segfault the interpreter (seen 2026-11-05 and
+        # 2026-11-15 in the wiki-memory-prefetch thread while a cron job was
+        # being cleaned up).  Every entry point takes this lock.
+        with self._lock:
+            if self._conn is not None:
+                return self._conn
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            self._conn = conn
+            self._migrate(conn)
+            return conn
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -218,9 +226,10 @@ class Fts5Backend:
             return {"added": added, "updated": updated, "removed": removed}
 
     def count(self) -> Dict[str, int]:
-        conn = self._connect()
-        pages = conn.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
-        chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        with self._lock:
+            conn = self._connect()
+            pages = conn.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
+            chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
         return {"pages": pages, "chunks": chunks}
 
     # -- query -------------------------------------------------------------
@@ -229,7 +238,6 @@ class Fts5Backend:
         match = build_match_query(query)
         if not match:
             return []
-        conn = self._connect()
         sql = (
             "SELECT path, title, heading, "
             "  snippet(chunks, 3, '', '', ' … ', 24) AS snip, "
@@ -242,11 +250,13 @@ class Fts5Backend:
             params.append(spine)
         sql += "ORDER BY rank LIMIT ?"
         params.append(int(limit))
-        try:
-            rows = conn.execute(sql, params).fetchall()
-        except sqlite3.OperationalError as exc:
-            logger.debug("FTS5 query failed (%s) for %r", exc, match)
-            return []
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(sql, params).fetchall()
+            except sqlite3.OperationalError as exc:
+                logger.debug("FTS5 query failed (%s) for %r", exc, match)
+                return []
 
         hits: List[SearchHit] = []
         for row in rows:
