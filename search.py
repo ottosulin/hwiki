@@ -39,7 +39,7 @@ from .store import WikiStore
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 @dataclass
@@ -150,7 +150,7 @@ class Fts5Backend:
                 updated TEXT,
                 mtime  REAL,
                 size   INTEGER,
-                sha1   TEXT
+                sha256 TEXT
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(
                 path UNINDEXED,
@@ -178,7 +178,7 @@ class Fts5Backend:
     def sync(self, *, force: bool = False) -> Dict[str, int]:
         """Reindex changed pages. Returns counts of added/updated/removed.
 
-        Change detection uses the page's sha1, not (mtime, size).  The mtime
+        Change detection uses the page's sha256, not (mtime, size).  The mtime
         check was unsafe on two counts: this filesystem stamps mtime at 1 ms
         granularity (measured: 180 of 299 consecutive same-size writes were
         indistinguishable), and a two-way sync such as Nextcloud lands a remote
@@ -191,8 +191,8 @@ class Fts5Backend:
         with self._lock:
             conn = self._connect()
             known = {
-                row["path"]: row["sha1"]
-                for row in conn.execute("SELECT path, sha1 FROM pages")
+                row["path"]: row["sha256"]
+                for row in conn.execute("SELECT path, sha256 FROM pages")
             }
             seen: set[str] = set()
             added = updated = 0
@@ -200,7 +200,7 @@ class Fts5Backend:
             for page in self.store.iter_pages():
                 seen.add(page.path)
                 prior = known.get(page.path)
-                if not force and prior and prior == page.sha1:
+                if not force and prior and prior == page.sha256:
                     continue
                 conn.execute("DELETE FROM chunks WHERE path = ?", (page.path,))
                 rows = [
@@ -214,13 +214,13 @@ class Fts5Backend:
                         rows,
                     )
                 conn.execute(
-                    "INSERT INTO pages (path, title, spine, type, status, updated, mtime, size, sha1) "
+                    "INSERT INTO pages (path, title, spine, type, status, updated, mtime, size, sha256) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(path) DO UPDATE SET title=excluded.title, spine=excluded.spine, "
                     "type=excluded.type, status=excluded.status, updated=excluded.updated, "
-                    "mtime=excluded.mtime, size=excluded.size, sha1=excluded.sha1",
+                    "mtime=excluded.mtime, size=excluded.size, sha256=excluded.sha256",
                     (page.path, page.title, page.spine, page.doctype, page.status,
-                     page.updated, page.mtime, page.size, page.sha1),
+                     page.updated, page.mtime, page.size, page.sha256),
                 )
                 if prior:
                     updated += 1

@@ -22,6 +22,7 @@ Config lives in ``$HERMES_HOME/hwiki.json``; see README.md.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import logging
 import os
@@ -44,6 +45,7 @@ except Exception:  # pragma: no cover
         return json.dumps({"success": False, "error": message})
 
 from .store import WikiStore, scan_for_secrets, slugify
+from .store_edit import EditEngine, EditError
 from .search import build_backend
 from .config import (
     CONFIG_FILENAME,
@@ -103,9 +105,15 @@ WIKI_SEARCH_SCHEMA = {
 WIKI_READ_SCHEMA = {
     "name": "wiki_memory_read",
     "description": (
-        "Read a wiki page in full by path, slug, or [[wikilink]] name. Also "
-        "returns the page's frontmatter, outbound links and backlinks so you "
-        "can traverse the knowledge graph."
+        "Read a wiki page by path, slug, or [[wikilink]] name. Returns the page "
+        "body, its frontmatter, outbound links, backlinks, and the sha256 of the "
+        "file's exact bytes.\n\n"
+        "The body is returned in FULL by default, with total_chars and truncated "
+        "reported so nothing is clipped silently. Pass offset/limit to page "
+        "through a very long page.\n\n"
+        "The sha256 is what wiki_memory_edit expects as expect_sha256: pass the "
+        "hash you just read so an edit cannot be applied to a page that changed "
+        "underneath you."
     ),
     "parameters": {
         "type": "object",
@@ -114,9 +122,16 @@ WIKI_READ_SCHEMA = {
                 "type": "string",
                 "description": "Page path ('wiki/concepts/le-chonk.md'), slug ('le-chonk'), or wikilink target.",
             },
-            "max_chars": {
+            "offset": {
                 "type": "integer",
-                "description": "Truncate the body at this many characters (default 8000).",
+                "description": "Start the body at this character offset (default 0).",
+            },
+            "limit": {
+                "type": "integer",
+                "description": (
+                    "Characters of body to return. Defaults to the whole page; the "
+                    "per-call ceiling is 400000 and the result says so if it clips."
+                ),
             },
         },
         "required": ["page"],
@@ -180,6 +195,119 @@ WIKI_STATUS_SCHEMA = {
                 "description": "Include dangling-wikilink and orphan-page report.",
             },
         },
+    },
+}
+
+WIKI_LIST_SCHEMA = {
+    "name": "wiki_memory_list",
+    "description": (
+        "List wiki pages with their frontmatter fields, size and updated date. "
+        "Use this instead of shelling out to find/grep when you need to know "
+        "what pages exist, or which pages match a glob/spine/type/status."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "glob": {"type": "string", "description": "Path glob, e.g. 'entities/*.md'."},
+            "spine": {"type": "string", "description": "Filter on the frontmatter spine."},
+            "type": {"type": "string", "description": "Filter on the frontmatter type."},
+            "status": {"type": "string", "description": "Filter on the frontmatter status."},
+            "updated_since": {
+                "type": "string",
+                "description": "Only pages whose updated: is on/after this ISO date (YYYY-MM-DD).",
+            },
+            "limit": {"type": "integer", "description": "Max pages to return (default 100, max 500)."},
+        },
+    },
+}
+
+WIKI_EDIT_SCHEMA = {
+    "name": "wiki_memory_edit",
+    "description": (
+        "Edit a CURATED wiki page. This is the deliberate-edit path: use it for "
+        "any change to a page outside the memory zone instead of writing ad-hoc "
+        "scripts. Use wiki_memory_write for filing quick facts into the memory "
+        "zone; use this tool to edit entities, concepts, plans, index.md and "
+        "log.md.\n\n"
+        "The result carries a unified diff, line number, and sha256 before/after "
+        "so you can verify what actually changed.\n\n"
+        "RULES THE TOOL ENFORCES:\n"
+        "- 'anchor' matches EXACTLY and must be unique. Not fuzzy, not regex. On "
+        "zero hits it shows the closest lines; on several it lists every line, so "
+        "extend the anchor rather than guessing.\n"
+        "- Third-party source material (any 'raw' directory) is never writable, "
+        "and neither is the logs/ output. Summarise it into a curated page.\n"
+        "- A page whose write bit is off (mode 0444) is one Otto protected: "
+        "inserts are fine, but changing prose needs confirm:true and destructive "
+        "ops need confirm:true plus expect_sha256.\n"
+        "- expect_sha256 (from wiki_memory_read) is required on rewrite/move/"
+        "delete. It refuses if the page changed since you read it.\n"
+        "- Every mutating op accepts dry_run:true, which returns the diff and "
+        "writes nothing. Use it for anything larger than a one-line fix.\n"
+        "- log.md is newest-first: insert BEFORE its newest '## [' heading; "
+        "append is refused there.\n\n"
+        "Ops: replace, insert_before, insert_after, append, set_section, "
+        "set_frontmatter, create, rewrite, move, delete, batch."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "op": {
+                "type": "string",
+                "enum": ["replace", "insert_before", "insert_after", "append",
+                         "set_section", "set_frontmatter", "create", "rewrite",
+                         "move", "delete", "batch"],
+            },
+            "page": {
+                "type": "string",
+                "description": "Page path, slug or wikilink target (not needed for batch).",
+            },
+            "anchor": {
+                "type": "string",
+                "description": (
+                    "For replace/insert_*: the exact text to locate. Must appear "
+                    "exactly once unless occurrences is 'all'."
+                ),
+            },
+            "text": {"type": "string", "description": "New text / block / full page content."},
+            "heading": {
+                "type": "string",
+                "description": "For set_section: the exact H1-H3 heading (without leading #).",
+            },
+            "key": {"type": "string", "description": "For set_frontmatter: the frontmatter key."},
+            "value": {"type": "string", "description": "For set_frontmatter: the value."},
+            "to": {"type": "string", "description": "For move: the destination path."},
+            "occurrences": {
+                "type": "string",
+                "enum": ["one", "all"],
+                "description": "For replace: 'one' (default, requires a unique anchor) or 'all'.",
+            },
+            "frontmatter": {
+                "type": "object",
+                "description": "For create: frontmatter key/values (lists become block lists).",
+            },
+            "confirm": {
+                "type": "boolean",
+                "description": "Required for destructive or locked-page prose changes.",
+            },
+            "expect_sha256": {
+                "type": "string",
+                "description": "The sha256 you read. Required for rewrite/move/delete.",
+            },
+            "dry_run": {
+                "type": "boolean",
+                "description": "Return the diff and write nothing.",
+            },
+            "ops": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": (
+                    "For batch: a list of ops. Every op is validated before any is "
+                    "applied, so a bad anchor means nothing is written."
+                ),
+            },
+        },
+        "required": ["op"],
     },
 }
 
@@ -509,11 +637,13 @@ class WikiMemoryProvider(MemoryProvider):
     # -- tools -------------------------------------------------------------
 
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
-        schemas = [WIKI_SEARCH_SCHEMA, WIKI_READ_SCHEMA, WIKI_WRITE_SCHEMA, WIKI_STATUS_SCHEMA]
+        schemas = [WIKI_SEARCH_SCHEMA, WIKI_READ_SCHEMA, WIKI_LIST_SCHEMA,
+                   WIKI_WRITE_SCHEMA, WIKI_EDIT_SCHEMA, WIKI_STATUS_SCHEMA]
         if self._read_only:
             # Don't advertise a tool we will refuse — a cron/subagent run
             # shouldn't waste turns discovering the write path is closed.
-            schemas = [s for s in schemas if s is not WIKI_WRITE_SCHEMA]
+            write_tools = {id(WIKI_WRITE_SCHEMA), id(WIKI_EDIT_SCHEMA)}
+            schemas = [s for s in schemas if id(s) not in write_tools]
         return schemas
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs) -> str:
@@ -526,8 +656,12 @@ class WikiMemoryProvider(MemoryProvider):
                 return self._tool_search(args)
             if tool_name == "wiki_memory_read":
                 return self._tool_read(args)
+            if tool_name == "wiki_memory_list":
+                return self._tool_list(args)
             if tool_name == "wiki_memory_write":
                 return self._tool_write(args)
+            if tool_name == "wiki_memory_edit":
+                return self._tool_edit(args)
             if tool_name == "wiki_memory_status":
                 return self._tool_status(args)
         except KeyError as exc:
@@ -562,20 +696,156 @@ class WikiMemoryProvider(MemoryProvider):
         page = self._store.resolve_page(reference)
         if page is None:
             return tool_error(f"page not found: {reference}")
-        max_chars = max(200, min(int(args.get("max_chars") or 8000), 40000))
         body = page.body
-        truncated = len(body) > max_chars
-        _, backlinks = self._store.link_graph()
-        return json.dumps({
+        total = len(body)
+        offset = max(0, int(args.get("offset") or 0))
+        try:
+            asked = int(args.get("limit")) if args.get("limit") is not None else None
+        except (TypeError, ValueError):
+            asked = None
+        # Untruncated by default. The ceiling exists so a rogue or binary-ish file
+        # cannot flood a turn, not to clip normal work; 400000 chars is more than
+        # twice the largest page in the corpus. Any clipping is stated outright.
+        ceiling = 400_000
+        limit = ceiling if asked is None else max(1, min(asked, ceiling))
+        chunk = body[offset:offset + limit]
+        truncated = (offset + len(chunk)) < total
+        payload: Dict[str, Any] = {
             "success": True,
             "path": page.path,
             "title": page.title,
+            "sha256": page.sha256,
             "frontmatter": {k: v for k, v in page.frontmatter.items()},
             "links": page.links(),
-            "backlinks": sorted(set(backlinks.get(page.slug, []))),
+            "backlinks": sorted(set(self._store.link_graph()[1].get(page.slug, []))),
+            "total_chars": total,
+            "offset": offset,
+            "returned_chars": len(chunk),
             "truncated": truncated,
-            "content": body[:max_chars],
+            "content": chunk,
+        }
+        if truncated:
+            payload["next_offset"] = offset + len(chunk)
+        if len(chunk) > 60_000:
+            payload["note"] = (
+                f"This page is {total:,} characters and returns "
+                f"{len(chunk):,} of them. Pass offset/limit if you only need a part."
+            )
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+    def _tool_list(self, args: Dict[str, Any]) -> str:
+        glob = str(args.get("glob") or "").strip()
+        spine = str(args.get("spine") or "").strip().lower()
+        dtype = str(args.get("type") or "").strip().lower()
+        status = str(args.get("status") or "").strip().lower()
+        since = str(args.get("updated_since") or "").strip()
+        limit = max(1, min(int(args.get("limit") or 100), 500))
+
+        rows: List[Dict[str, Any]] = []
+        for page in self._store.iter_pages():
+            if glob and not fnmatch.fnmatch(page.path, glob):
+                continue
+            if spine and str(page.spine or "").lower() != spine:
+                continue
+            if dtype and str(page.doctype or "").lower() != dtype:
+                continue
+            if status and str(page.status or "").lower() != status:
+                continue
+            if since and str(page.updated or "") < since:
+                continue
+            rows.append({
+                "path": page.path,
+                "title": page.title,
+                "size": page.size,
+                "updated": page.updated,
+                "type": page.doctype,
+                "status": page.status,
+                "spine": page.spine,
+            })
+        rows.sort(key=lambda r: r["path"])
+        matched = len(rows)
+        return json.dumps({
+            "success": True,
+            "count": matched,
+            "returned": min(matched, limit),
+            "truncated": matched > limit,
+            "pages": rows[:limit],
         }, ensure_ascii=False, default=str)
+
+    def _tool_edit(self, args: Dict[str, Any]) -> str:
+        if self._read_only:
+            return tool_error(
+                f"wiki memory is read-only in agent_context='{self._agent_context}'. "
+                "Only the primary agent may edit pages."
+            )
+        op = str(args.get("op") or "").strip()
+        if not op:
+            return tool_error("op is required")
+        engine = EditEngine(self._store)
+
+        common = {
+            "dry_run": bool(args.get("dry_run")),
+            "expect_sha256": args.get("expect_sha256"),
+        }
+        if op == "replace":
+            result = engine.replace(
+                str(args.get("page") or ""), str(args.get("anchor") or ""),
+                str(args.get("text") or ""),
+                occurrences=str(args.get("occurrences") or "one"),
+                confirm=bool(args.get("confirm")), **common)
+        elif op in ("insert_before", "insert_after"):
+            result = engine.insert_at(
+                str(args.get("page") or ""), str(args.get("anchor") or ""),
+                str(args.get("text") or ""), before=(op == "insert_before"), **common)
+        elif op == "append":
+            result = engine.append(str(args.get("page") or ""), str(args.get("text") or ""),
+                                   dry_run=bool(args.get("dry_run")))
+        elif op == "set_section":
+            result = engine.set_section(
+                str(args.get("page") or ""), str(args.get("heading") or ""),
+                str(args.get("text") or ""), **common)
+        elif op == "set_frontmatter":
+            result = engine.set_frontmatter(
+                str(args.get("page") or ""), str(args.get("key") or ""),
+                str(args.get("value") or ""), confirm=bool(args.get("confirm")), **common)
+        elif op == "create":
+            result = engine.create(
+                str(args.get("page") or ""), str(args.get("text") or ""),
+                frontmatter=args.get("frontmatter") or None,
+                dry_run=bool(args.get("dry_run")))
+        elif op == "rewrite":
+            result = engine.rewrite(
+                str(args.get("page") or ""), str(args.get("text") or ""), **common)
+        elif op == "move":
+            result = engine.move(
+                str(args.get("page") or ""), str(args.get("to") or ""),
+                confirm=bool(args.get("confirm")), **common)
+        elif op == "delete":
+            result = engine.delete(
+                str(args.get("page") or ""), confirm=bool(args.get("confirm")), **common)
+        elif op == "batch":
+            results = engine.batch(args.get("ops") or [], dry_run=bool(args.get("dry_run")))
+            ok = all(r.get("success") is not False for r in results)
+            indexed = self._reindex_now() if ok and not args.get("dry_run") else False
+            return json.dumps({
+                "success": ok,
+                "op": "batch",
+                "applied": len(results) if ok else 0,
+                "results": results,
+                "indexed": indexed,
+            }, ensure_ascii=False, default=str)
+        else:
+            return tool_error(
+                f"unknown op: {op!r}. Use one of: replace, insert_before, insert_after, "
+                "append, set_section, set_frontmatter, create, rewrite, move, delete, batch."
+            )
+
+        payload = result.to_dict()
+        # Only a real (non-dry) change needs the index to catch up.
+        payload["indexed"] = self._reindex_now() if (result.changed and not result.dry_run) else False
+        if not result.changed and not result.dry_run:
+            payload["note"] = "The page already had that content; nothing was written."
+        return json.dumps(payload, ensure_ascii=False, default=str)
 
     def _tool_write(self, args: Dict[str, Any]) -> str:
         if self._read_only:

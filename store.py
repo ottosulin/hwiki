@@ -168,7 +168,7 @@ class Page:
     frontmatter: Dict[str, object] = field(default_factory=dict)
     mtime: float = 0.0
     size: int = 0
-    sha1: str = ""                 # over the raw file BYTES, used for index change detection
+    sha256: str = ""               # over the raw file BYTES: index change detection + edit guard
 
     @property
     def slug(self) -> str:
@@ -332,7 +332,7 @@ class WikiStore:
         # Hash the BYTES, not the decoded text: this is the index's change
         # detector, so it must match what is on disk exactly, including any
         # byte the strict decoder would reject.
-        digest = hashlib.sha1(raw).hexdigest()
+        digest = hashlib.sha256(raw).hexdigest()
         text = raw.decode("utf-8", errors="replace")
         frontmatter, body = parse_frontmatter(text)
         title = _as_str(frontmatter.get("title"))
@@ -354,7 +354,7 @@ class WikiStore:
             frontmatter=frontmatter,
             mtime=stat.st_mtime,
             size=stat.st_size,
-            sha1=digest,
+            sha256=digest,
         )
 
     def load_rel(self, rel: str) -> Optional[Page]:

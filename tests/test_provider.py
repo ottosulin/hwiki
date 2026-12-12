@@ -113,7 +113,7 @@ def main() -> int:
 
         print("\n[2] tool schemas match the manager's expectations")
         schemas = provider.get_tool_schemas()
-        check("4 tools exposed", len(schemas) == 4, str(len(schemas)))
+        check("6 tools exposed", len(schemas) == 6, str(len(schemas)))
         names = []
         for raw in schemas:
             norm = normalize_tool_schema(raw)
@@ -288,6 +288,78 @@ def main() -> int:
               repr(res.get("memory_pages")))
         check("status declares untrusted exclusion", "raw" in res.get("untrusted_dirs_excluded", []))
         check("lint present", "lint" in res and "dangling_links" in res["lint"])
+
+        print("\n[11b] wiki_memory_list")
+        res = json.loads(provider.handle_tool_call("wiki_memory_list", {}))
+        check("list ok", res.get("success") is True, repr(res)[:120])
+        check("list finds the concept pages", res.get("count", 0) >= 2, str(res.get("count")))
+        res = json.loads(provider.handle_tool_call("wiki_memory_list", {"spine": "ai-inference"}))
+        check("list filters on spine",
+              all(p.get("spine") == "ai-inference" for p in res["pages"]), repr(res["pages"]))
+        res = json.loads(provider.handle_tool_call("wiki_memory_list", {"glob": "concepts/*.md"}))
+        check("list filters on glob",
+              all(p["path"].startswith("concepts/") for p in res["pages"]), repr(res["pages"]))
+        check("list excludes raw/",
+              all("/raw/" not in p["path"] for p in
+                  json.loads(provider.handle_tool_call("wiki_memory_list", {}))["pages"]))
+
+        print("\n[11c] wiki_memory_read returns the whole page plus its sha256")
+        res = json.loads(provider.handle_tool_call("wiki_memory_read", {"page": "le-chonk"}))
+        check("read exposes sha256", len(res.get("sha256") or "") == 64, repr(res.get("sha256")))
+        check("read exposes total_chars", res.get("total_chars") == len(res.get("content") or ""),
+              f"{res.get('total_chars')} vs {len(res.get('content') or '')}")
+        check("read is not truncated by default", res.get("truncated") is False)
+        # The sha must be the hash of the actual file bytes, or expect_sha256 is useless.
+        import hashlib as _h
+        page_file = root / "wiki" / "concepts" / "le-chonk.md"
+        check("sha256 is the file's real hash",
+              res.get("sha256") == _h.sha256(page_file.read_bytes()).hexdigest())
+        res = json.loads(provider.handle_tool_call(
+            "wiki_memory_read", {"page": "le-chonk", "offset": 0, "limit": 10}))
+        check("read paginates", res.get("truncated") is True and res.get("returned_chars") == 10)
+        check("read reports next_offset", res.get("next_offset") == 10, repr(res.get("next_offset")))
+
+        print("\n[11d] wiki_memory_edit")
+        res = json.loads(provider.handle_tool_call("wiki_memory_edit", {
+            "op": "replace", "page": "le-chonk", "anchor": "No exceptions noted.",
+            "text": "No exceptions noted at all.", "dry_run": True}))
+        _diff = res.get("diff") or ""
+        check("edit dry_run reports the changed text", "at all." in _diff, _diff[:400])
+        check("edit dry_run reports a diff", "@@" in _diff and "le-chonk" in _diff, _diff[:200])
+        check("edit dry_run reports indexed false", res.get("indexed") is False)
+        check("dry_run did not write", "No exceptions noted at all." not in page_file.read_text())
+        res = json.loads(provider.handle_tool_call("wiki_memory_edit", {
+            "op": "replace", "page": "le-chonk", "anchor": "No exceptions noted.",
+            "text": "No exceptions noted at all."}))
+        check("real edit applied", res.get("success") is True and res.get("changed") is True,
+              repr(res)[:200])
+        check("real edit reports indexed true", res.get("indexed") is True, repr(res.get("indexed")))
+        check("real edit wrote the file", "No exceptions noted at all." in page_file.read_text())
+        # The edit must be visible to recall immediately.
+        res = json.loads(provider.handle_tool_call(
+            "wiki_memory_search", {"query": "exceptions noted at all"}))
+        check("edit is searchable right away",
+              any("le-chonk" in r["path"] for r in res["results"]), repr(res)[:200])
+        res = json.loads(provider.handle_tool_call("wiki_memory_edit", {
+            "op": "replace", "page": "le-chonk", "anchor": "text that is absent", "text": "x"}))
+        check("missing anchor errors", is_error(res), repr(res)[:160])
+        res = json.loads(provider.handle_tool_call("wiki_memory_edit", {
+            "op": "create", "page": "raw/new-untouchable", "text": "x"}))
+        check("edit refuses the untrusted zone", is_error(res), repr(res)[:160])
+        res = json.loads(provider.handle_tool_call("wiki_memory_edit", {"op": "nonsense"}))
+        check("unknown op errors clearly", is_error(res), repr(res)[:160])
+
+        print("\n[11e] edit is refused in read-only contexts")
+        ro = WikiMemoryProvider(config=dict(cfg))
+        ro.initialize("s-ro2", hermes_home=str(home), platform="cron", agent_context="cron")
+        check("cron: edit tool not advertised",
+              "wiki_memory_edit" not in [t["name"] for t in ro.get_tool_schemas()])
+        check("cron: list still available",
+              "wiki_memory_list" in [t["name"] for t in ro.get_tool_schemas()])
+        res = json.loads(ro.handle_tool_call("wiki_memory_edit", {
+            "op": "replace", "page": "le-chonk", "anchor": "a", "text": "b"}))
+        check("cron: edit refused", is_error(res), repr(res)[:160])
+        ro.shutdown()
 
         print("\n[12] unknown tool + uninitialized provider")
         res = json.loads(provider.handle_tool_call("wiki_memory_bogus", {}))
