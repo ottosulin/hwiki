@@ -2,14 +2,28 @@
 
 ## Principles
 
-1. **The curated wiki is read-only to the agent.** Automatic writes land only in the
-   memory zone, so they can never corrupt hand-maintained pages, and every agent
-   write is reviewable in one `git diff`.
+1. **Two write classes, one boundary.** *Automatic* writes (built-in memory mirroring,
+   quick fact capture) land only in the memory zone, so nothing a background hook does
+   can touch a hand-maintained page. *Deliberate* edits go through `wiki_memory_edit`,
+   an explicit tool call that is visible in the transcript and carries a diff, and may
+   touch any curated page. The boundary that actually holds is the untrusted zone: no
+   `raw` directory anywhere is indexed, recalled, readable or **writable**.
 2. **Untrusted zones are never read** by memory tools (see [security.md](security.md)).
 3. **Recall must be fast and must never block a turn.** Hermes times out prefetch;
    FTS5 answers in milliseconds and work happens behind a bounded lock.
 4. **Degrade, never fail.** A missing qmd, Node, PyYAML or wiki folder produces a
    warning and reduced function, never an exception.
+
+### Why the old "curated pages are read-only" claim was dropped
+
+It was never true, and a rule that is not enforced is worse than no rule: the agent
+edited curated pages constantly through ad-hoc `terminal` Python — `chmod 644`, an
+anchored `str.replace`, a bare `write_text`, `chmod` back — with no lock, no atomic
+write, no secret scan and no mode discipline. Declaring the write impossible only
+moved it somewhere unguarded. The replacement is a governed path whose guards are
+verifiable, and the property that a memory provider really needs is preserved: what
+gets injected is still trusted, because `raw` never enters the index and an edit can
+only write content the agent deliberately chose.
 
 ## Architecture
 

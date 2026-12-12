@@ -73,13 +73,18 @@ my-wiki/
 - **Recall:** heading-scoped chunks from SQLite FTS5 (BM25). Sub-10 ms on a
   2,000-page wiki. Optional [qmd](https://github.com/tobi/qmd) hybrid semantic
   search, with automatic fallback to FTS5 if qmd is missing or slow.
-- **Writes:** append-only to `memory_dir`, de-duplicated, with a secret guard that
-  refuses API keys, tokens and private keys.
-- **Untrusted sources:** put third-party documents in `raw/`. They never reach
-  auto-injected context, which is where prompt-injection attacks are most
-  dangerous. Summarise them into `wiki/` yourself.
+- **Writes, two classes.** *Automatic* writes (built-in memory mirroring, quick
+  fact capture) are append-only to `memory_dir`, de-duplicated, with a secret guard
+  that refuses API keys, tokens and private keys. *Deliberate* edits go through
+  `wiki_memory_edit`: an explicit call that may touch any curated page, guarded by
+  exact-match anchors, atomic writes, mode preservation, a per-wiki lock, an
+  `expect_sha256` check and a `dry_run` preview.
+- **Untrusted sources:** put third-party documents in `raw/`. Any `raw` directory,
+  at any depth, is never indexed, never recalled, never readable and never writable.
+  They never reach auto-injected context, which is where prompt-injection attacks are
+  most dangerous. Summarise them into `wiki/` yourself.
 - **Background agents are read-only:** in cron, subagent and flush contexts the
-  write tool is not offered, so automated runs cannot pollute your wiki.
+  write and edit tools are not offered, so automated runs cannot pollute your wiki.
 
 ## About agent's access to the wiki
 
@@ -100,8 +105,10 @@ hits from saved raw materials.
 | Tool | Purpose |
 |---|---|
 | `wiki_memory_search` | Ranked excerpts across the wiki (optional frontmatter filter) |
-| `wiki_memory_read` | Full page by path, slug or `[[wikilink]]`, with links and backlinks |
+| `wiki_memory_read` | Whole page by path, slug or `[[wikilink]]`, with links, backlinks and the sha256 that edits require |
+| `wiki_memory_list` | Page inventory with frontmatter filters (glob / spine / type / status / updated_since) |
 | `wiki_memory_write` | Append a dated fact to a page in the memory zone |
+| `wiki_memory_edit` | Edit any curated page: replace, insert, set_section, set_frontmatter, create, rewrite, move, delete, batch |
 | `wiki_memory_status` | Index stats; with `lint`, dangling links and orphan pages |
 
 ## CLI
@@ -123,8 +130,9 @@ hermes hwiki migrate --dry-run   # import facts from the holographic provider
 |---|---|---|
 | `wiki_path` | | Wiki root. `~` and `$HERMES_HOME` expand. |
 | `backend` | `fts5` | `fts5`, or `qmd` (hybrid with FTS5 fallback) |
-| `memory_dir` | `wiki/memory` | The only folder the agent may write to |
-| `untrusted_dirs` | `["raw"]` | Never indexed, recalled or readable |
+| `memory_dir` | `wiki/memory` | The only folder *automatic* writes may touch |
+| `untrusted_dirs` | `["raw"]` | Never indexed, recalled, readable or writable - at any depth |
+| `exclude` | `["logs/**"]` | Never indexed (runtime output is not knowledge) |
 | `prefetch_limit` | `4` | Excerpts injected per turn |
 | `prefetch_max_chars` | `1400` | Cap on injected characters per turn |
 | `auto_recall` | `true` | `false` = tools only |
@@ -140,8 +148,9 @@ Environment overrides: `HWIKI_PATH`, `HWIKI_BACKEND`, `HWIKI_MEMORY_DIR`,
 - **Data locations:** your wiki folder (which you choose) plus
   `$HERMES_HOME/hwiki.json` and `$HERMES_HOME/hwiki-index.sqlite` (disposable,
   rebuilt on demand).
-- Writes are confined to `memory_dir`, path traversal is rejected, and search
-  input is treated as data, never as query syntax.
+- Automatic writes are confined to `memory_dir`; deliberate edits are anchored,
+  atomic, mode-preserving and hashed. Path traversal is rejected, the untrusted zone
+  is unwritable, and search input is treated as data, never as query syntax.
 
 Details: [docs/security.md](docs/security.md). Design rationale and benchmarks:
 [docs/design.md](docs/design.md).

@@ -10,10 +10,10 @@ Configuration lives in `$HERMES_HOME/hwiki.json` (`$HERMES_HOME` is `~/.hermes`,
 |---|---|---|
 | `wiki_path` | | **Required.** Wiki root. `$HERMES_HOME` and `~` expand. |
 | `backend` | `fts5` | `fts5` or `qmd` (`qmd` builds a hybrid with FTS5 fallback). |
-| `memory_dir` | `wiki/memory` | Wiki-relative folder the agent may write to. The only writable path. |
-| `untrusted_dirs` | `["raw"]` | Never indexed, recalled or readable through memory tools. |
+| `memory_dir` | `wiki/memory` | Wiki-relative folder the *automatic* write path may touch. Deliberate edits go through `wiki_memory_edit` and are not limited to it. |
+| `untrusted_dirs` | `["raw"]` | Never indexed, recalled, readable or writable through memory tools. Matched per path segment, so a nested `assets/resume/raw/` is excluded too. |
 | `include` | `["**/*.md"]` | Root-relative globs to index. |
-| `exclude` | `[]` | Root-relative globs to skip (`.git`, `node_modules`, `.obsidian` and similar are always skipped). |
+| `exclude` | `["logs/**"]` | Root-relative globs to skip (`.git`, `node_modules`, `.obsidian` and similar are always skipped). `logs/` holds the dreaming pass's dated reports: runtime output, not knowledge. |
 | `index_path` | `$HERMES_HOME/hwiki-index.sqlite` | FTS5 index location. Disposable. |
 | `prefetch_limit` | `4` | Excerpts auto-injected per turn. |
 | `prefetch_max_chars` | `1400` | Hard cap on injected characters per turn. |

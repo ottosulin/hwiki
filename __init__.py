@@ -6,8 +6,12 @@ each turn and files durable facts into a dedicated memory zone.
 
 Design commitments
 ------------------
-1. **The curated wiki is read-only to the agent.** Automatic writes land only
-   under ``memory_dir``. Hand-maintained synthesis pages are never mutated.
+1. **Two write classes.** *Automatic* writes (built-in memory mirroring, fact
+   capture) land only under ``memory_dir``, so no background hook can mutate a
+   hand-maintained page. *Deliberate* edits go through ``wiki_memory_edit``, an
+   explicit tool call that carries a diff and may touch curated pages. The
+   boundary that holds is the untrusted zone, which stays unreadable AND
+   unwritable at any depth.
 2. **Untrusted zones are never read.** ``untrusted_dirs`` (default ``raw/``)
    holds third-party source material and is excluded from indexing and recall,
    because auto-injected context is the highest-value prompt-injection target.
@@ -142,7 +146,10 @@ WIKI_WRITE_SCHEMA = {
     "name": "wiki_memory_write",
     "description": (
         "File a durable fact into long-term memory. Writes a dated bullet into "
-        "the wiki's memory zone — the curated wiki pages are never modified.\n\n"
+        "the wiki's memory zone (deduplicated, secret-scanned).\n\n"
+        "This is the QUICK-CAPTURE path. To change an existing curated page - fix a "
+        "figure, update a decision, edit index.md or log.md - use wiki_memory_edit "
+        "instead.\n\n"
         "WRITE when: the user states a preference or correction, a decision is "
         "made with a rationale, you learn a stable fact about the environment, "
         "or an interpretation should be reused next time.\n"

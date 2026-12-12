@@ -7,8 +7,10 @@ Issues and pull requests are welcome.
 - The runtime must stay standard-library only. Optional integrations (like qmd)
   must degrade gracefully when absent.
 - The default backend must make no network calls.
-- Never weaken the trust boundary: untrusted folders stay out of the index, recall
-  and reads, and the agent writes only to the memory folder.
+- Never weaken the trust boundary: untrusted folders stay out of the index, recall,
+  reads and writes, at any path depth. Automatic writes stay inside the memory
+  folder; deliberate edits must keep exact-anchor matching, the atomic mode-preserving
+  write, the whole-cycle lock and the `expect_sha256` check.
 - Keep `cli.py` importing from `.config`, not from the package (see
   [docs/design.md](docs/design.md)).
 
