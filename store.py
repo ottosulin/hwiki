@@ -405,8 +405,14 @@ class WikiStore:
             return matches[0] if len(matches) == 1 else None
         target = slugify(reference)
         fallback: Optional[Page] = None
+        # A path given WITHOUT the .md suffix ('entities/active-projects') is a
+        # path, not a slug: 'entities/active-projects' slugifies to something no
+        # page matches, so the reference would fail even though the file exists.
+        # Normalise the suffix before falling through to slug matching.
         for page in self.iter_pages():
             if page.path == reference:
+                return page
+            if page.path == reference + ".md":
                 return page
             if page.slug == reference or slugify(page.slug) == target:
                 return page

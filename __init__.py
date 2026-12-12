@@ -673,6 +673,12 @@ class WikiMemoryProvider(MemoryProvider):
                 return self._tool_status(args)
         except KeyError as exc:
             return tool_error(f"missing required argument: {exc}")
+        except EditError as exc:
+            # A refusal is the tool working correctly (bad anchor, locked page,
+            # stale hash). Log it at debug, not with a traceback: a handled
+            # refusal answering a tool call is not an incident.
+            logger.debug("wiki memory: %s refused: %s", tool_name, exc)
+            return tool_error(str(exc))
         except ValueError as exc:
             return tool_error(str(exc))
         except Exception as exc:
