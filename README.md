@@ -88,17 +88,30 @@ my-wiki/
 
 ## About agent's access to the wiki
 
-The write tool is intentionally simple, and currently there is no replace tool. Replace tool
-is something to be considered later. This restricted set of tools now intentional to support 
-cases where you do not want to give the agent unrestricted access to the wiki files.
+The restricted tool set is intentional: it exists for cases where you do not want to
+give the agent unrestricted access to the wiki files, and for those cases it still
+holds — automatic writes stay in the memory zone, background contexts are read-only,
+and `raw/` is closed at any depth.
 
-**In practice in many use cases the agent should have access** (running on same filesystem or wiki
-directory is mounted to the sandbox container) **to the wiki files**. This is the way I use this. 
-By giving the agent _also_ unrestricted access gives it most freedom to keep wiki pages up to date, 
-save multiple documents from research etc. Plugin tool interfaces will always have friction compared
-to agent being able to use grep, sed and other command line tools. However, the search tool will
-outperform grep when amount of pages grows for recall, and also prevents polluting the results with 
-hits from saved raw materials.
+**Editing curated pages is no longer the gap it was.** There is now a
+`wiki_memory_edit` tool (replace, insert, set_section, set_frontmatter, create,
+rewrite, move, delete, batch), so keeping pages up to date does not require handing
+the agent `grep` and `sed`. It is deliberately stricter than a shell script rather
+than looser: exact-match anchors that must be unique, an atomic mode-preserving
+write, a per-wiki lock over the whole read-modify-write cycle, a secret scan on
+inserted text, an `expect_sha256` guard against editing a page that changed since it
+was read, and `dry_run` to preview the diff. Every call returns that diff.
+
+**In practice in many use cases the agent should have access** (running on the same
+filesystem, or the wiki directory mounted into the sandbox) **to the wiki files**.
+Giving the agent _also_ unrestricted access gives it the most freedom to keep wiki
+pages up to date, save multiple documents from research, and so on. Plugin tool
+interfaces will always have some friction compared with `grep`, `sed` and the other
+command line tools. The trade is worth naming though: tool-mediated edits are
+attributable and reviewable — each one arrives with a diff, a lock, a secret scan and
+a mode check — while a shell one-liner has none of those. The search tool will also
+outperform grep as the page count grows, and it keeps results free of hits from saved
+raw material.
 
 ## Agent tools
 
