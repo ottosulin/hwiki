@@ -168,6 +168,7 @@ class Page:
     frontmatter: Dict[str, object] = field(default_factory=dict)
     mtime: float = 0.0
     size: int = 0
+    sha1: str = ""                 # over the raw file BYTES, used for index change detection
 
     @property
     def slug(self) -> str:
@@ -279,7 +280,14 @@ class WikiStore:
         return self.root.is_dir()
 
     def _is_untrusted(self, rel: str) -> bool:
-        return any(rel == d or rel.startswith(d + "/") for d in self.untrusted_dirs)
+        """True when ANY path segment is an untrusted directory name.
+
+        Segment matching (not prefix matching) matters: the earlier prefix-only
+        check let ``assets/resume/raw/01-profile.md`` into the index, six pages
+        of exactly the third-party material this boundary exists to keep out.
+        """
+        parts = rel.split("/")
+        return any(part in self.untrusted_dirs for part in parts)
 
     def _excluded(self, rel: str) -> bool:
         return any(fnmatch.fnmatch(rel, pattern) for pattern in self.exclude)
@@ -318,9 +326,14 @@ class WikiStore:
         path = Path(abspath)
         try:
             stat = path.stat()
-            text = path.read_text(encoding="utf-8", errors="replace")
+            raw = path.read_bytes()
         except OSError:
             return None
+        # Hash the BYTES, not the decoded text: this is the index's change
+        # detector, so it must match what is on disk exactly, including any
+        # byte the strict decoder would reject.
+        digest = hashlib.sha1(raw).hexdigest()
+        text = raw.decode("utf-8", errors="replace")
         frontmatter, body = parse_frontmatter(text)
         title = _as_str(frontmatter.get("title"))
         if not title:
@@ -341,6 +354,7 @@ class WikiStore:
             frontmatter=frontmatter,
             mtime=stat.st_mtime,
             size=stat.st_size,
+            sha1=digest,
         )
 
     def load_rel(self, rel: str) -> Optional[Page]:

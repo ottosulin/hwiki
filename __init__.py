@@ -344,12 +344,36 @@ class WikiMemoryProvider(MemoryProvider):
         if not self._lock.acquire(blocking=False):
             return  # another thread is already syncing
         try:
-            self._backend.sync()
+            self._backend.sync(force=force)
             self._last_index = time.time()
         except Exception as exc:
             logger.debug("wiki memory: reindex failed: %s", exc)
         finally:
             self._lock.release()
+
+    def _reindex_now(self) -> bool:
+        """Synchronously reindex after a deliberate mutation. Returns success.
+
+        ``_maybe_reindex(force=True)`` is a best-effort background refresh: it
+        gives up silently when another thread holds the lock, which after a
+        write leaves recall serving the PRE-write text for up to a full
+        ``reindex_interval_s``. A mutation must not return "success" while the
+        index still contradicts it, so this waits for the lock and reports
+        whether the sync actually happened.
+
+        Deadlock-free by construction: the only lock ordering in this module is
+        provider lock -> backend lock, and nothing acquires them in reverse.
+        """
+        if self._backend is None:
+            return False
+        try:
+            with self._lock:
+                self._backend.sync()
+                self._last_index = time.time()
+            return True
+        except Exception as exc:
+            logger.warning("wiki memory: post-edit reindex failed: %s", exc)
+            return False
 
     # -- system prompt -----------------------------------------------------
 
@@ -574,12 +598,13 @@ class WikiMemoryProvider(MemoryProvider):
             today=date.today().isoformat(),
         )
         self._writes_this_session += 1
-        self._maybe_reindex(force=True)
+        indexed = self._reindex_now()
         return json.dumps({
             "success": True,
             "path": result["path"],
             "created_page": result["created"],
             "duplicate": result["duplicate"],
+            "indexed": indexed,
             "note": ("An equivalent fact was already recorded; nothing appended."
                      if result["duplicate"] else "Fact filed to long-term memory."),
         }, ensure_ascii=False)

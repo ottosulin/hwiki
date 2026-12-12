@@ -39,7 +39,7 @@ from .store import WikiStore
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 @dataclass
@@ -149,7 +149,8 @@ class Fts5Backend:
                 status TEXT,
                 updated TEXT,
                 mtime  REAL,
-                size   INTEGER
+                size   INTEGER,
+                sha1   TEXT
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(
                 path UNINDEXED,
@@ -175,12 +176,23 @@ class Fts5Backend:
     # -- indexing ----------------------------------------------------------
 
     def sync(self, *, force: bool = False) -> Dict[str, int]:
-        """Reindex changed pages. Returns counts of added/updated/removed."""
+        """Reindex changed pages. Returns counts of added/updated/removed.
+
+        Change detection uses the page's sha1, not (mtime, size).  The mtime
+        check was unsafe on two counts: this filesystem stamps mtime at 1 ms
+        granularity (measured: 180 of 299 consecutive same-size writes were
+        indistinguishable), and a two-way sync such as Nextcloud lands a remote
+        edit with the SERVER's older mtime at an unchanged size.  Either case
+        left recall serving pre-sync text indefinitely.
+
+        ``force`` re-chunks every page regardless of its hash; a normal sync
+        only touches pages whose bytes actually changed.
+        """
         with self._lock:
             conn = self._connect()
             known = {
-                row["path"]: (row["mtime"], row["size"])
-                for row in conn.execute("SELECT path, mtime, size FROM pages")
+                row["path"]: row["sha1"]
+                for row in conn.execute("SELECT path, sha1 FROM pages")
             }
             seen: set[str] = set()
             added = updated = 0
@@ -188,7 +200,7 @@ class Fts5Backend:
             for page in self.store.iter_pages():
                 seen.add(page.path)
                 prior = known.get(page.path)
-                if not force and prior and abs(prior[0] - page.mtime) < 1e-6 and prior[1] == page.size:
+                if not force and prior and prior == page.sha1:
                     continue
                 conn.execute("DELETE FROM chunks WHERE path = ?", (page.path,))
                 rows = [
@@ -202,13 +214,13 @@ class Fts5Backend:
                         rows,
                     )
                 conn.execute(
-                    "INSERT INTO pages (path, title, spine, type, status, updated, mtime, size) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                    "INSERT INTO pages (path, title, spine, type, status, updated, mtime, size, sha1) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(path) DO UPDATE SET title=excluded.title, spine=excluded.spine, "
                     "type=excluded.type, status=excluded.status, updated=excluded.updated, "
-                    "mtime=excluded.mtime, size=excluded.size",
+                    "mtime=excluded.mtime, size=excluded.size, sha1=excluded.sha1",
                     (page.path, page.title, page.spine, page.doctype, page.status,
-                     page.updated, page.mtime, page.size),
+                     page.updated, page.mtime, page.size, page.sha1),
                 )
                 if prior:
                     updated += 1

@@ -35,7 +35,10 @@ DEFAULTS: Dict[str, Any] = {
     "memory_dir": "wiki/memory",
     "untrusted_dirs": ["raw"],
     "include": ["**/*.md"],
-    "exclude": [],
+    # logs/ holds runtime output (the wiki-dreaming pass's dated reports).
+    # It is history, not knowledge: it competes for recall slots and must
+    # never be edited as if it were a curated page.
+    "exclude": ["logs/**"],
     "index_path": "",               # defaults to $HERMES_HOME/hwiki-index.sqlite
     "prefetch_limit": 4,
     "prefetch_max_chars": 1400,
