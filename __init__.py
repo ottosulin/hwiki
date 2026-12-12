@@ -527,16 +527,33 @@ class WikiMemoryProvider(MemoryProvider):
         except Exception:
             counts = {"pages": 0, "chunks": 0}
         memory_dir = self._store.memory_dir
-        return (
-            "# Wiki Memory\n"
+        lines = [
+            "# Wiki Memory",
             f"Long-term memory is a markdown wiki at `{self._store.root}` "
-            f"({counts.get('pages', 0)} pages indexed, backend={self._backend.name}).\n"
-            "- `wiki_memory_search` — search it BEFORE answering anything durable notes may cover.\n"
-            "- `wiki_memory_read` — open a page in full and follow its [[wikilinks]].\n"
-            "- `wiki_memory_write` — file durable facts (preferences, decisions, "
-            "stable environment facts). Never secrets or task progress.\n"
-            f"Automatic writes land in `{memory_dir}/`; curated pages are edited by hand only."
-        )
+            f"({counts.get('pages', 0)} pages indexed, backend={self._backend.name}).",
+            "- `wiki_memory_search` — search it BEFORE answering anything durable notes may cover.",
+            "- `wiki_memory_read` — open a page in full (untruncated, with its sha256) and "
+            "follow its [[wikilinks]].",
+            "- `wiki_memory_list` — inventory pages by glob/spine/type/status, instead of "
+            "shelling out to find/grep.",
+            f"- `wiki_memory_write` — quick capture: file a durable fact as a dated bullet in "
+            f"`{memory_dir}/`. Never secrets or task progress.",
+            "- `wiki_memory_edit` — change an existing curated page (entities, concepts, plans, "
+            "index.md, log.md). Use it for every such edit instead of writing ad-hoc scripts: "
+            "exact anchors, atomic write, mode preserved, and it returns the diff. Read first "
+            "and pass the sha256 as `expect_sha256`; `dry_run: true` previews.",
+        ]
+        if not self._read_only:
+            lines.append(
+                "Automatic writes stay in the memory zone; `wiki_memory_edit` is the "
+                "deliberate path for curated pages. Never `chmod` a page by hand."
+            )
+        else:
+            lines.append(
+                f"Read-only context (`{self._agent_context}`): recall and list work, "
+                "edits and writes are refused."
+            )
+        return "\n".join(lines)
 
     # -- recall ------------------------------------------------------------
 
