@@ -97,6 +97,78 @@ def build_match_query(query: str) -> str:
     return " OR ".join(f'"{t}"*' for t in chosen)
 
 
+# CJK (Chinese/Japanese) text has no spaces between words, and _FTS_TOKEN_RE only
+# picks up ASCII word characters, so a query written only in CJK script became an
+# empty MATCH expression and always returned nothing. These helpers pull CJK terms
+# out of the query so Fts5Backend can look them up by substring instead.
+_CJK_TERM_RE = re.compile(
+    r"[\u3400-\u9fff\uf900-\ufaff\u3005\u3006\u30f6]+"  # runs of kanji / hanzi
+    r"|[\u30a1-\u30fa\u30fc\uff66-\uff9f]+"              # runs of katakana
+)
+_HIRAGANA_TERM_RE = re.compile(r"[\u3041-\u3096\u309d\u309e]{2,}")
+_CJK_MAX_TERMS = 12
+# Single-hiragana Japanese particles that separate words rather than belong to them.
+_PARTICLES = set("\u306e\u306f\u304c\u3092\u306b\u3067\u3068\u3078\u3082\u3084\u304b\u306d\u3088")
+_CJK_SNIPPET_RADIUS = 40
+
+
+def _is_hiragana(ch: str) -> bool:
+    return bool(ch) and "\u3041" <= ch <= "\u309e"
+
+
+def _is_katakana(text: str) -> bool:
+    return all("\u30a1" <= ch <= "\u30fc" or "\uff66" <= ch <= "\uff9f" for ch in text)
+
+
+def _cjk_runs(query: str) -> List[str]:
+    """Kanji and katakana runs of the query.
+
+    A lone kanji followed by kana other than a particle keeps that kana, since it
+    is most likely an inflected word. A lone kanji preceded by such kana is the
+    tail of a longer word and is dropped as too unspecific.
+    """
+    runs: List[str] = []
+    for m in _CJK_TERM_RE.finditer(query):
+        run = m.group()
+        if len(run) == 1 and not _is_katakana(run):
+            before = query[m.start() - 1] if m.start() > 0 else ""
+            after = query[m.end()] if m.end() < len(query) else ""
+            if _is_hiragana(before) and before not in _PARTICLES:
+                continue
+            if _is_hiragana(after) and after not in _PARTICLES:
+                run += after
+        runs.append(run)
+    return runs
+
+
+def extract_cjk_terms(query: str) -> List[str]:
+    """CJK search terms of a query; hiragana runs are used only when nothing else is there.
+
+    Kanji runs of four or more characters also yield their two-character windows,
+    so a compound written without particles still matches the same words written
+    with them. Returns at most _CJK_MAX_TERMS terms, without duplicates.
+    """
+    query = query or ""
+    runs = _cjk_runs(query) or _HIRAGANA_TERM_RE.findall(query)
+    terms: List[str] = list(runs)
+    for run in runs:
+        if len(run) >= 4 and _CJK_TERM_RE.fullmatch(run) and not _is_katakana(run):
+            terms.extend(run[i:i + 2] for i in range(len(run) - 1))
+    return list(dict.fromkeys(terms))[:_CJK_MAX_TERMS]
+
+
+def _cjk_snippet(body: str, terms: Sequence[str]) -> str:
+    positions = [body.find(term) for term in terms if term in body]
+    if not positions:
+        return " ".join(body[: _CJK_SNIPPET_RADIUS * 2].split())
+    pos = min(positions)
+    start = max(0, pos - _CJK_SNIPPET_RADIUS)
+    excerpt = " ".join(body[start: pos + _CJK_SNIPPET_RADIUS].split())
+    prefix = " \u2026 " if start > 0 else ""
+    suffix = " \u2026 " if pos + _CJK_SNIPPET_RADIUS < len(body) else ""
+    return f"{prefix}{excerpt}{suffix}"
+
+
 class Fts5Backend:
     """Incremental SQLite FTS5 index over wiki chunks."""
 
@@ -247,6 +319,55 @@ class Fts5Backend:
     # -- query -------------------------------------------------------------
 
     def search(self, query: str, *, limit: int = 6, spine: str = "") -> List[SearchHit]:
+        hits = self._search_fts(query, limit=limit, spine=spine)
+        terms = extract_cjk_terms(query)
+        if not terms:
+            return hits
+        merged: Dict[tuple, SearchHit] = {(h.path, h.heading): h for h in hits}
+        for hit in self._search_cjk(terms, limit=limit, spine=spine):
+            prior = merged.get((hit.path, hit.heading))
+            if prior is None:
+                merged[(hit.path, hit.heading)] = hit
+            else:
+                prior.score += hit.score
+        return sorted(merged.values(), key=lambda h: h.score, reverse=True)[: int(limit)]
+
+    def _search_cjk(self, terms: Sequence[str], *, limit: int, spine: str) -> List[SearchHit]:
+        """Substring search over title, heading and body for CJK terms.
+
+        The weights follow the bm25 call (title 4, heading 2, body 1, body hits
+        capped at 5) and longer terms count for more. The terms come from
+        _CJK_TERM_RE / _HIRAGANA_TERM_RE, so they never contain LIKE wildcards.
+        """
+        where = " OR ".join(["title LIKE ? OR heading LIKE ? OR body LIKE ?"] * len(terms))
+        params: List[object] = [f"%{t}%" for t in terms for _ in range(3)]
+        sql = f"SELECT path, title, heading, body FROM chunks WHERE ({where}) "
+        if spine:
+            sql += "AND spine = ? "
+            params.append(spine)
+        with self._lock:
+            conn = self._connect()
+            rows = conn.execute(sql, params).fetchall()
+        scored: List[SearchHit] = []
+        for row in rows:
+            title, heading, body = row["title"] or "", row["heading"] or "", row["body"] or ""
+            score = 0.0
+            for term in terms:
+                weight = (4 if term in title else 0) + (2 if term in heading else 0)
+                weight += min(body.count(term), 5)
+                score += weight * len(term)
+            scored.append(SearchHit(
+                path=row["path"],
+                title=title,
+                heading=heading,
+                snippet=_cjk_snippet(body, terms),
+                score=score,
+                backend=self.name,
+            ))
+        scored.sort(key=lambda h: h.score, reverse=True)
+        return scored[: int(limit)]
+
+    def _search_fts(self, query: str, *, limit: int = 6, spine: str = "") -> List[SearchHit]:
         match = build_match_query(query)
         if not match:
             return []
