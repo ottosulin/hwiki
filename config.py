@@ -54,6 +54,12 @@ DEFAULTS: Dict[str, Any] = {
     "fetch_multiplier": 4,          # candidate over-fetch factor
     "mirror_builtin_memory": True,
     "mirror_page": "builtin-mirror",
+    # lint hygiene (hygiene.py) - optional, defaults match the documented rules
+    "lint_required_fields": [
+        "title", "owner", "status", "last_verified", "source", "review_interval_days", "tags",
+    ],
+    "lint_status_values": ["verified", "draft", "superseded"],
+    "lint_orphan_exclude": [],
 }
 
 _ENV_OVERRIDES = {
