@@ -28,6 +28,12 @@ Configuration lives in `$HERMES_HOME/hwiki.json` (`$HERMES_HOME` is `~/.hermes`,
 | `qmd_collection` | `hwiki` | qmd collection name. |
 | `qmd_mode` | `search` | `search` (BM25), `vsearch` (vector), `query` (hybrid + rerank). |
 | `qmd_timeout_s` | `6.0` | Per-query qmd budget before falling back to FTS5. |
+| `lint_required_fields` | `["title", "owner", "status", "last_verified", "source", "review_interval_days", "tags"]` | Frontmatter fields `lint/frontmatter-required` demands on curated pages. |
+| `lint_status_values` | `["verified", "draft", "superseded"]` | Allowed values for `status` in `lint/frontmatter-required`. |
+| `lint_orphan_exclude` | `[]` | Extra root-relative globs that are never `lint/orphan` candidates. |
+
+The `lint_*` keys are optional; their defaults reproduce the documented lint
+rules below.
 
 ### Environment overrides
 
@@ -44,6 +50,62 @@ an existing setup keeps working. To switch over:
 2. Rename `wiki-memory.json` to `hwiki.json` (optional; the old name is read when
    the new one is absent).
 3. The index rebuilds automatically under its new name.
+
+## Lint (`hermes hwiki lint`)
+
+`hermes hwiki lint` runs the rules in `hygiene.py` and renders the findings. It
+is read-only: nothing is rewritten, expired or deleted. Each rule prints one
+block of at most two lines: a header with severity, rule ID and count, and one
+detail line (`none` when clean).
+
+| rule_id | severity | condition |
+|---|---|---|
+| `lint/dangling-link` | error | a `[[wikilink]]` target does not resolve to a page |
+| `lint/slug-collision` | error | two pages resolve to the same slug (same file name in different folders) |
+| `lint/frontmatter-yaml` | error | the frontmatter block is not valid YAML |
+| `lint/frontmatter-required` | warning | a required frontmatter field is missing or invalid |
+| `lint/overdue` | warning | `last_verified + review_interval_days < today` |
+| `lint/title-collision` | info | two pages share the same H1 heading |
+| `lint/orphan` | info | a curated page has no incoming wikilinks |
+
+### Counting rules
+
+* **Orphan candidates** are curated, indexed wiki pages only: pages selected by
+  `include`, minus `exclude`, minus `untrusted_dirs`.
+* **Never orphan candidates:** everything below the configured `memory_dir`,
+  `untrusted_dirs` (e.g. `raw/`), excluded paths, and technical root files at
+  depth 0 (`index.md`, `MOC.md`, `README.md`, ...). `lint_orphan_exclude` adds
+  more root-relative globs. All of this is driven by configuration values, not
+  by hardcoded folder or profile names.
+* **Backlinks** count incoming `[[wikilinks]]` from any indexed page. A page
+  linking to itself is not its own backlink. Links from a root file (such as
+  `index.md`) do count as backlinks for the target.
+* **Title collisions** compare the first H1 heading of the body (case-insensitive,
+  whitespace-normalised), not the frontmatter `title`.
+* **Required frontmatter** checks `lint_required_fields`: `status` must be in
+  `lint_status_values`, date fields must be strict `YYYY-MM-DD` (a YAML date is
+  accepted), and `review_interval_days` must be a positive number.
+  Memory-zone pages and pages with `status: auto` are exempt.
+* **YAML validation** uses PyYAML when installed. Without PyYAML a small
+  fallback checker flags the common breakage - an unquoted scalar containing
+  `": "` such as `title: Alpha: Beta` - and tab-indented keys. That unquoted
+  `title` breakage is tracked upstream as issue #8; lint reports it and does not
+  patch it.
+* **Overdue** is a computed due date (`last_verified + review_interval_days`),
+  reported once the due date is strictly before today. A page due today is not
+  overdue. Nothing expires automatically.
+
+```text
+Wiki lint
+----------------------------------------------
+  pages scanned: 12
+  findings: 1 error(s), 1 warning(s), 2 info
+  [error] lint/dangling-link - Dangling wikilinks (1)
+    wiki/concepts/foo.md: [[bar]] does not resolve to a page
+  [error] lint/slug-collision - Slug collisions (0)
+    none
+  ...
+```
 
 ## Profiles
 

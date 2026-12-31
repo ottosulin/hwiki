@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`hygiene.py`** — the lint rules as a host-independent findings model
+  (`{"rule_id", "severity", "path", "description", ...}`): `lint/dangling-link`,
+  `lint/slug-collision`, `lint/frontmatter-yaml`, `lint/frontmatter-required`,
+  `lint/overdue`, `lint/title-collision`, `lint/orphan`.
+- Optional `lint_required_fields`, `lint_status_values` and `lint_orphan_exclude`
+  config keys; defaults reproduce the documented rules.
+
+### Changed
+
+- **`hermes hwiki lint` renders findings from `hygiene.py`** instead of counting
+  inline: one block of at most two lines per rule, with stable rule IDs and
+  severities. Orphan candidates are curated, indexed pages only — the memory
+  zone, `untrusted_dirs`, excluded paths and depth-0 root files are never counted.
+  Overdue reviews are computed from `last_verified + review_interval_days` and
+  reported, never enforced.
+
 ## 1.1.0 — 2026-12-12
 
 The agent can now edit curated pages through the provider, and the index stopped

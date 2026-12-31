@@ -24,6 +24,17 @@ from datetime import date
 from pathlib import Path
 
 from .config import CONFIG_FILENAME, build_runtime, load_config
+# NOTE: `from . import hygiene` breaks under Hermes' empty-package CLI loader
+# (see the module docstring); import the sibling's symbols directly.
+from .hygiene import (
+    RULES,
+    SEVERITY_ERROR,
+    SEVERITY_INFO,
+    SEVERITY_WARNING,
+    findings_for,
+    lint as run_lint,
+    summarize,
+)
 
 
 def _load():
@@ -88,22 +99,36 @@ def _cmd_search(query: str, limit: int) -> None:
         print(f"     {hit.snippet[:220]}\n")
 
 
+def _lint_detail(findings: list, limit: int = 4, max_chars: int = 200) -> str:
+    """One readable line for a rule's findings (plus a "+N more" marker)."""
+    if not findings:
+        return "none"
+    parts = [f"{f['path']}: {f['description']}" for f in findings[:limit]]
+    line = "; ".join(parts)
+    remaining = len(findings) - limit
+    if remaining > 0:
+        line += f" (+{remaining} more)"
+    if len(line) > max_chars:
+        line = line[: max_chars - 1].rstrip() + "…"
+    return line
+
+
 def _cmd_lint() -> None:
+    """Render findings from hygiene.py; no rule logic lives here."""
     config, store, backend = _load()
     if store is None:
         return
-    dangling = store.dangling_links()
-    _out, backlinks = store.link_graph()
-    orphans = [p.slug for p in store.iter_pages()
-               if not backlinks.get(p.slug) and p.slug != "index"]
+    findings = run_lint(store, config)
+    counts = summarize(findings)
+    pages_scanned = sum(1 for _ in store.iter_pages())
     print("\nWiki lint\n" + "-" * 46)
-    if dangling:
-        print(f"  Dangling wikilinks ({sum(len(v) for v in dangling.values())}):")
-        for source, targets in sorted(dangling.items()):
-            print(f"    {source} -> {', '.join(targets)}")
-    else:
-        print("  Dangling wikilinks: none")
-    print(f"  Orphan pages ({len(orphans)}): {', '.join(sorted(orphans)[:20]) or 'none'}")
+    print(f"  pages scanned: {pages_scanned}")
+    print(f"  findings: {counts[SEVERITY_ERROR]} error(s), "
+          f"{counts[SEVERITY_WARNING]} warning(s), {counts[SEVERITY_INFO]} info")
+    for rule_id, severity, label in RULES:
+        items = findings_for(findings, rule_id)
+        print(f"  [{severity}] {rule_id} - {label} ({len(items)})")
+        print(f"    {_lint_detail(items)}")
     print()
 
 
@@ -284,7 +309,7 @@ def register_cli(subparser) -> None:
 
     subs.add_parser("status", help="Show wiki root, backend and index counts")
     subs.add_parser("index", help="Force a full reindex")
-    subs.add_parser("lint", help="Report dangling wikilinks and orphan pages")
+    subs.add_parser("lint", help="Report dangling links, frontmatter, review and orphan findings")
     subs.add_parser("config", help="Show resolved configuration")
 
     search = subs.add_parser("search", help="Search wiki memory")
