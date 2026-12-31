@@ -90,6 +90,49 @@ Trust scores approximate "is this still true". A wiki answers that with `updated
 frontmatter, git history and a person reading the page, all of which are legible in
 a way a number is not.
 
+## Lint is a findings model, not a print statement
+
+`hermes hwiki lint` used to compute two numbers inline in `cli.py`, and its
+`orphan` count treated every page without a backlink as a problem — including
+memory-zone leaves that exist without backlinks by design. The rules now live in
+`hygiene.py`, which turns `WikiStore` + config into a plain list of dicts:
+
+```python
+{"rule_id": "lint/overdue", "severity": "warning", "path": "wiki/concepts/foo.md",
+ "description": "...", "due_date": "2026-12-30", "days_overdue": 1}
+```
+
+`cli.py` only groups and prints that list, one block of at most two lines per
+rule. Keeping the model host-independent (pure stdlib, PyYAML optional, no
+Hermes imports) means a machine-readable audit report or a scheduled job can
+consume the same findings later without a rewrite. Adding a rule is a function
+in `hygiene.py` plus one entry in `RULES`; the CLI needs no change.
+
+Counting rules (documented in [configuration.md](configuration.md)):
+
+- **Orphan candidates** are curated, indexed pages only. Everything under the
+  configured `memory_dir`, `untrusted_dirs` (`raw/`), excluded paths and
+  technical root files at depth 0 (`index.md`, `MOC.md`, `README.md`, ...) is
+  never an orphan candidate. The scoping reads config values; no folder or
+  profile name is hardcoded.
+- **Self-links do not clear orphan status**; incoming links from other indexed
+  pages (including root files) do.
+- **Slug collisions are errors, title collisions are info.** Two pages with the
+  same file name in different folders cannot be resolved by `[[slug]]`
+  unambiguously; two pages that merely share an H1 are a maintenance hint.
+- **`last_verified + review_interval_days` is a due date, never an expiry
+  rule.** Lint reports overdue reviews; nothing is expired, rewritten or
+  deleted.
+- **Memory-zone pages (`status: auto`) are exempt from required frontmatter**,
+  because the provider writes them, not a curator. Required fields, allowed
+  `status` values and extra orphan exclusions are configurable
+  (`lint_required_fields`, `lint_status_values`, `lint_orphan_exclude`) so
+  vaults with their own frontmatter schema are not forced into one.
+- **YAML is validated without changing the parser.** PyYAML is used when
+  installed, with a small fallback checker otherwise. The unquoted-`title`
+  breakage (issue #8) is reported as `lint/frontmatter-yaml` and left for that
+  issue to fix.
+
 ## Migrating from holographic memory
 
 `hermes hwiki migrate` reads a holographic `memory_store.db` read-only and files each

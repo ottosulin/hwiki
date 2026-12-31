@@ -130,7 +130,7 @@ raw material.
 hermes hwiki status              # root, backend, counts
 hermes hwiki search "release process"
 hermes hwiki index               # force a full reindex
-hermes hwiki lint                # dangling wikilinks, orphan pages
+hermes hwiki lint                # hygiene findings: dangling links, frontmatter, overdue, orphans
 hermes hwiki config              # resolved configuration
 hermes hwiki migrate --dry-run   # import facts from the holographic provider
 ```
